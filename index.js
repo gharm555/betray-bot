@@ -415,12 +415,22 @@ client.on(Events.MessageCreate, async message => {
 
     // 배신자 랭킹 (명예의 전당) - 누적 미접속 시간 기준
     if (message.content === '!배신랭킹') {
-        if (betrayTotalMs.size === 0) {
+        // 현재 배신 중(아직 복귀 안 함)인 사람도 실시간 합산
+        const now = Date.now();
+        const combinedMap = new Map(betrayTotalMs); // 기존 누적 복사
+
+        betrayRecords.forEach((leaveTime, userId) => {
+            const ongoingMs = now - leaveTime; // 현재 진행 중인 배신 시간
+            const prev = combinedMap.get(userId) || 0;
+            combinedMap.set(userId, prev + ongoingMs);
+        });
+
+        if (combinedMap.size === 0) {
             return message.reply(`🏆 아직 배신신이 단 한 명도 없습니다! 다들 의리가 넘치네요.`);
         }
 
         // 랭킹 정렬 (누적 미접속 시간 내림차순)
-        const sorted = [...betrayTotalMs.entries()].sort((a, b) => b[1] - a[1]);
+        const sorted = [...combinedMap.entries()].sort((a, b) => b[1] - a[1]);
         
         // 상위 10명까지만
         const top10 = sorted.slice(0, 10);
