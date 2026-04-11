@@ -164,7 +164,7 @@ client.on(Events.MessageCreate, async message => {
     if (message.author.bot) return;
 
     // 관리자(방장) 전용 명령어 목록
-    const adminCommands = ['!배신채널', '!자동감시 시작', '!자동감시 종료', '!싹다배신', '!검문', '!절대면제', '!면제취소', '!관리자추가', '!관리자삭제'];
+    const adminCommands = ['!배신채널', '!자동감시 시작', '!자동감시 종료', '!싹다배신', '!검문', '!절대면제', '!면제취소', '!관리자추가', '!관리자삭제', '!배신초기화'];
     const isAdminCmd = adminCommands.some(cmd => message.content.startsWith(cmd));
     
     if (isAdminCmd) {
@@ -444,13 +444,12 @@ client.on(Events.MessageCreate, async message => {
             else if (index === 1) medal = '🥈';
             else if (index === 2) medal = '🥉';
             
-            // 칭호 부여 (누적 미접속 시간 기준)
-            const totalHours = totalMs / (1000 * 60 * 60);
+            // 칭호 부여 (등수 기준)
             let titleStr = '';
-            if (totalHours >= 10) titleStr = '**[👑 배신신]** ';
-            else if (totalHours >= 5) titleStr = '**[🔥 악질 배신러]** ';
-            else if (totalHours >= 1) titleStr = '**[🏃 상습 배신범]** ';
-            else titleStr = '**[🌱 뽀시래기]** ';
+            if (index === 0) titleStr = '**[👑 배신신]** ';
+            else if (index === 1) titleStr = '**[🔥 악질 배신러]** ';
+            else if (index === 2) titleStr = '**[🏃 상습 배신범]** ';
+            else titleStr = '**[💀 배신자]** ';
             
             rankText += `${medal} **${index + 1}위** : <@${userId}> ${titleStr}- **${formatDuration(totalMs)}**\n`;
         });
@@ -464,6 +463,82 @@ client.on(Events.MessageCreate, async message => {
         };
 
         message.channel.send({ embeds: [embed] });
+    }
+
+    // 내 배신 통계 조회 (누구나 사용 가능)
+    if (message.content === '!내배신') {
+        const userId = message.author.id;
+        const now = Date.now();
+
+        // 현재 배신 중이면 진행 중인 시간도 포함
+        const ongoingMs = betrayRecords.has(userId) ? now - betrayRecords.get(userId) : 0;
+        const totalMs = (betrayTotalMs.get(userId) || 0) + ongoingMs;
+        const count = betrayCounts.get(userId) || 0;
+
+        if (totalMs === 0 && count === 0) {
+            return message.reply(`✅ <@${userId}> 님의 배신 기록이 없습니다! 의리왕이시네요 👑`);
+        }
+
+        // 랭킹 순위 계산 (combinedMap 기준)
+        const combinedMap = new Map(betrayTotalMs);
+        betrayRecords.forEach((leaveTime, uid) => {
+            const ms = now - leaveTime;
+            combinedMap.set(uid, (combinedMap.get(uid) || 0) + ms);
+        });
+        const sorted = [...combinedMap.entries()].sort((a, b) => b[1] - a[1]);
+        const rank = sorted.findIndex(([uid]) => uid === userId) + 1;
+
+        const totalHours = totalMs / (1000 * 60 * 60);
+        let titleStr = '';
+        if (totalHours >= 10) titleStr = '👑 배신신';
+        else if (totalHours >= 5) titleStr = '🔥 악질 배신러';
+        else if (totalHours >= 1) titleStr = '🏃 상습 배신범';
+        else titleStr = '🌱 뽀시래기';
+
+        const embed = {
+            color: 0xFF4500,
+            title: `📋 ${message.author.username}님의 배신 리포트`,
+            thumbnail: { url: message.author.displayAvatarURL({ dynamic: true }) },
+            fields: [
+                { name: '칭호', value: titleStr, inline: true },
+                { name: '현재 랭킹', value: `**${rank}위** / ${combinedMap.size}명`, inline: true },
+                { name: '누적 미접속 시간', value: `**${formatDuration(totalMs)}**`, inline: false },
+                { name: '총 배신 횟수', value: `**${count}회**`, inline: true },
+                { name: '현재 배신 중', value: ongoingMs > 0 ? `⚠️ **배신 중!** (${formatDuration(ongoingMs)})` : '✅ 통화방에 있음', inline: true },
+            ],
+            timestamp: new Date()
+        };
+
+        message.channel.send({ embeds: [embed] });
+    }
+
+    // 배신 기록 초기화 (관리자 전용)
+    if (message.content.startsWith('!배신초기화')) {
+        const targetMember = message.mentions.members.first();
+
+        // 전체 초기화
+        if (!targetMember) {
+            if (!message.content.includes('전체')) {
+                return message.reply('사용법:\n`!배신초기화 전체` - 모든 유저 기록 초기화\n`!배신초기화 @유저` - 특정 유저 기록 초기화');
+            }
+            betrayTotalMs.clear();
+            betrayCounts.clear();
+            betrayRecords.clear();
+            saveBetrayTotalMs();
+            saveBetrayCounts();
+            saveBetrayals();
+            return message.reply('🗑️ **전체 배신 기록**이 모두 초기화되었습니다. 이제 다들 새 출발입니다!');
+        }
+
+        // 특정 유저 초기화
+        const uid = targetMember.user.id;
+        betrayTotalMs.delete(uid);
+        betrayCounts.delete(uid);
+        betrayRecords.delete(uid);
+        saveBetrayTotalMs();
+        saveBetrayCounts();
+        saveBetrayals();
+        return message.reply(`🗑️ <@${uid}> 님의 배신 기록이 초기화되었습니다.`);
     }
 });
 
