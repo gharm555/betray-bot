@@ -490,10 +490,10 @@ client.on(Events.MessageCreate, async message => {
 
         const totalHours = totalMs / (1000 * 60 * 60);
         let titleStr = '';
-        if (totalHours >= 10) titleStr = '👑 배신신';
-        else if (totalHours >= 5) titleStr = '🔥 악질 배신러';
-        else if (totalHours >= 1) titleStr = '🏃 상습 배신범';
-        else titleStr = '🌱 뽀시래기';
+        if (rank === 1) titleStr = '**[👑 배신신]** ';
+        else if (rank === 2) titleStr = '**[🔥 악질 배신러]** ';
+        else if (rank === 3) titleStr = '**[🏃 상습 배신범]** ';
+        else titleStr = '**[💀 배신자]** ';
 
         const embed = {
             color: 0xFF4500,
