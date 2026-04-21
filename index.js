@@ -1,4 +1,4 @@
-const { Client, GatewayIntentBits, Partials, Events, ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType } = require('discord.js');
+const { Client, GatewayIntentBits, Partials, Events, ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType, REST, Routes, SlashCommandBuilder } = require('discord.js');
 const { joinVoiceChannel, getVoiceConnection, VoiceConnectionStatus } = require('@discordjs/voice');
 const fs = require('fs');
 const path = require('path');
@@ -155,9 +155,33 @@ function formatDuration(ms) {
     return result.trim() || '방금';
 }
 
-client.once(Events.ClientReady, c => {
+// 슬래시 명령어 정의
+const slashCommands = [
+    new SlashCommandBuilder()
+        .setName('배신랭킹')
+        .setDescription('누적 미접속 시간 기준 배신자 랭킹을 확인합니다. (본인에게만 보임)'),
+    new SlashCommandBuilder()
+        .setName('내배신')
+        .setDescription('내 배신 통계를 확인합니다. (본인에게만 보임)'),
+].map(cmd => cmd.toJSON());
+
+client.once(Events.ClientReady, async c => {
     console.log(`\n✅ 준비 완료! 로그인된 봇: ${c.user.tag}`);
     console.log('✅ 디스코드 서버 채팅창에 "!배신채널" 이라고 치면 알림 채널이 설정됩니다.\n');
+
+    // 슬래시 명령어 등록
+    try {
+        const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
+        // 전체 글로벌 등록 (최대 1시간 소요, 빠른 테스트는 guild 등록 권장)
+        // 길드별 즉시 등록을 원하면 아래 globalCommands 대신 guildCommands 사용
+        await rest.put(
+            Routes.applicationCommands(c.user.id),
+            { body: slashCommands }
+        );
+        console.log('✅ 슬래시 명령어(/배신랭킹, /내배신) 등록 완료!');
+    } catch (err) {
+        console.error('슬래시 명령어 등록 오류:', err);
+    }
 });
 
 client.on(Events.MessageCreate, async message => {
@@ -359,7 +383,7 @@ client.on(Events.MessageCreate, async message => {
 
         try {
             const inspectionMsg = await message.channel.send({
-                content: `🚨 **검문 시작:** <@${targetMember.user.id}>`,
+                content: `🚨 **검문 시작:** ${targetMember.displayName}`,
                 embeds: [embed],
                 components: [row]
             });
@@ -373,12 +397,12 @@ client.on(Events.MessageCreate, async message => {
             collector.on('collect', async i => {
                 if (i.customId === 'survive') {
                     if (i.user.id !== targetMember.user.id) {
-                        await i.reply({ content: `👮‍♂️ 대리 출석은 불법입니다! <@${targetMember.user.id}> 님이 직접 눌러야 합니다.`, ephemeral: true });
+                        await i.reply({ content: `👮‍♂️ 대리 출석은 불법입니다! **${targetMember.displayName}** 님이 직접 눌러야 합니다.`, ephemeral: true });
                         return;
                     }
                     // 생존 성공
                     await i.update({
-                        content: `✅ <@${targetMember.user.id}> 님은 양심적으로 모니터 앞에 있는 것이 확인되었습니다! (검문 무사 통과 🎉)`,
+                        content: `✅ **${targetMember.displayName}** 님은 양심적으로 모니터 앞에 있는 것이 확인되었습니다! (검문 무사 통과 🎉)`,
                         embeds: [],
                         components: []
                     });
@@ -389,7 +413,7 @@ client.on(Events.MessageCreate, async message => {
             collector.on('end', async (collected, reason) => {
                 if (reason !== 'survived') {
                     await inspectionMsg.edit({
-                        content: `💥 **검문 실패!** <@${targetMember.user.id}> 님이 1분 내에 응답하지 않았습니다! 자리를 비운 것이 확실하므로 응징을 시작합니다.`,
+                        content: `💥 **검문 실패!** **${targetMember.displayName}** 님이 1분 내에 응답하지 않았습니다! 자리를 비운 것이 확실하므로 응징을 시작합니다.`,
                         embeds: [],
                         components: []
                     }).catch(console.error);
@@ -411,105 +435,6 @@ client.on(Events.MessageCreate, async message => {
         } catch (error) {
             console.error('검문 메시지 생성 오류:', error);
         }
-    }
-
-    // 배신자 랭킹 (명예의 전당) - 누적 미접속 시간 기준
-    if (message.content === '!배신랭킹') {
-        // 현재 배신 중(아직 복귀 안 함)인 사람도 실시간 합산
-        const now = Date.now();
-        const combinedMap = new Map(betrayTotalMs); // 기존 누적 복사
-
-        betrayRecords.forEach((leaveTime, userId) => {
-            const ongoingMs = now - leaveTime; // 현재 진행 중인 배신 시간
-            const prev = combinedMap.get(userId) || 0;
-            combinedMap.set(userId, prev + ongoingMs);
-        });
-
-        if (combinedMap.size === 0) {
-            return message.reply(`🏆 아직 배신신이 단 한 명도 없습니다! 다들 의리가 넘치네요.`);
-        }
-
-        // 랭킹 정렬 (누적 미접속 시간 내림차순)
-        const sorted = [...combinedMap.entries()].sort((a, b) => b[1] - a[1]);
-        
-        // 상위 10명까지만
-        const top10 = sorted.slice(0, 10);
-        
-        let rankText = '';
-        
-        top10.forEach(([userId, totalMs], index) => {
-            // 메달 부여
-            let medal = '🏅';
-            if (index === 0) medal = '🥇';
-            else if (index === 1) medal = '🥈';
-            else if (index === 2) medal = '🥉';
-            
-            // 칭호 부여 (등수 기준)
-            let titleStr = '';
-            if (index === 0) titleStr = '**[👑 배신신]** ';
-            else if (index === 1) titleStr = '**[🔥 악질 배신러]** ';
-            else if (index === 2) titleStr = '**[🏃 상습 배신범]** ';
-            else titleStr = '**[💀 배신자]** ';
-            
-            rankText += `${medal} **${index + 1}위** : <@${userId}> ${titleStr}- **${formatDuration(totalMs)}**\n`;
-        });
-
-        const embed = {
-            color: 0xFFD700, // 금색
-            title: '🏆 명예의 배신신 랭킹 🏆',
-            description: `이곳은 통화방을 가장 오래 저버린 위대한 배신신들의 전당입니다.\n\n${rankText}`,
-            footer: { text: '기준: 누적 미접속 시간' },
-            timestamp: new Date()
-        };
-
-        message.channel.send({ embeds: [embed] });
-    }
-
-    // 내 배신 통계 조회 (누구나 사용 가능)
-    if (message.content === '!내배신') {
-        const userId = message.author.id;
-        const now = Date.now();
-
-        // 현재 배신 중이면 진행 중인 시간도 포함
-        const ongoingMs = betrayRecords.has(userId) ? now - betrayRecords.get(userId) : 0;
-        const totalMs = (betrayTotalMs.get(userId) || 0) + ongoingMs;
-        const count = betrayCounts.get(userId) || 0;
-
-        if (totalMs === 0 && count === 0) {
-            return message.reply(`✅ <@${userId}> 님의 배신 기록이 없습니다! 의리왕이시네요 👑`);
-        }
-
-        // 랭킹 순위 계산 (combinedMap 기준)
-        const combinedMap = new Map(betrayTotalMs);
-        betrayRecords.forEach((leaveTime, uid) => {
-            const ms = now - leaveTime;
-            combinedMap.set(uid, (combinedMap.get(uid) || 0) + ms);
-        });
-        const sorted = [...combinedMap.entries()].sort((a, b) => b[1] - a[1]);
-        const rank = sorted.findIndex(([uid]) => uid === userId) + 1;
-
-        const totalHours = totalMs / (1000 * 60 * 60);
-        let titleStr = '';
-        if (rank === 1) titleStr = '**[👑 배신신]** ';
-        else if (rank === 2) titleStr = '**[🔥 악질 배신러]** ';
-        else if (rank === 3) titleStr = '**[🏃 상습 배신범]** ';
-        else titleStr = '**[💀 배신자]** ';
-
-        const embed = {
-            color: 0xFF4500,
-            title: `📋 ${message.author.username}님의 배신 리포트`,
-            thumbnail: { url: message.author.displayAvatarURL({ dynamic: true }) },
-            fields: [
-                { name: '칭호', value: titleStr, inline: true },
-                { name: '현재 랭킹', value: `**${rank}위** / ${combinedMap.size}명`, inline: true },
-                { name: '누적 미접속 시간', value: `**${formatDuration(totalMs)}**`, inline: false },
-                { name: '총 배신 횟수', value: `**${count}회**`, inline: true },
-                { name: '현재 배신 중', value: ongoingMs > 0 ? `⚠️ **배신 중!** (${formatDuration(ongoingMs)})` : '✅ 통화방에 있음', inline: true },
-            ],
-            timestamp: new Date()
-        };
-
-        message.channel.send({ embeds: [embed] });
     }
 
     // 배신 기록 초기화 (관리자 전용)
@@ -542,6 +467,105 @@ client.on(Events.MessageCreate, async message => {
     }
 });
 
+// ─── 슬래시 명령어 처리 ───────────────────────────────────────
+client.on(Events.InteractionCreate, async interaction => {
+    if (!interaction.isChatInputCommand()) return;
+
+    // /배신랭킹
+    if (interaction.commandName === '배신랭킹') {
+        await interaction.deferReply({ ephemeral: true });
+
+        const now = Date.now();
+        const combinedMap = new Map(betrayTotalMs);
+
+        betrayRecords.forEach((leaveTime, userId) => {
+            const ongoingMs = now - leaveTime;
+            const prev = combinedMap.get(userId) || 0;
+            combinedMap.set(userId, prev + ongoingMs);
+        });
+
+        if (combinedMap.size === 0) {
+            return interaction.editReply('🏆 아직 배신신이 단 한 명도 없습니다! 다들 의리가 넘치네요.');
+        }
+
+        const sorted = [...combinedMap.entries()].sort((a, b) => b[1] - a[1]);
+        const top10 = sorted.slice(0, 10);
+        let rankText = '';
+
+        top10.forEach(([userId, totalMs], index) => {
+            let medal = '🏅';
+            if (index === 0) medal = '🥇';
+            else if (index === 1) medal = '🥈';
+            else if (index === 2) medal = '🥉';
+
+            let titleStr = '';
+            if (index === 0) titleStr = '**[👑 배신신]** ';
+            else if (index === 1) titleStr = '**[🔥 악질 배신러]** ';
+            else if (index === 2) titleStr = '**[🏃 상습 배신범]** ';
+            else titleStr = '**[💀 배신자]** ';
+
+            rankText += `${medal} **${index + 1}위** : <@${userId}> ${titleStr}- **${formatDuration(totalMs)}**\n`;
+        });
+
+        const embed = {
+            color: 0xFFD700,
+            title: '🏆 명예의 배신신 랭킹 🏆',
+            description: `이곳은 통화방을 가장 오래 저버린 위대한 배신신들의 전당입니다.\n\n${rankText}`,
+            footer: { text: '기준: 누적 미접속 시간 | 본인에게만 보임 👁️' },
+            timestamp: new Date()
+        };
+
+        return interaction.editReply({ embeds: [embed] });
+    }
+
+    // /내배신
+    if (interaction.commandName === '내배신') {
+        await interaction.deferReply({ ephemeral: true });
+
+        const userId = interaction.user.id;
+        const now = Date.now();
+
+        const ongoingMs = betrayRecords.has(userId) ? now - betrayRecords.get(userId) : 0;
+        const totalMs = (betrayTotalMs.get(userId) || 0) + ongoingMs;
+        const count = betrayCounts.get(userId) || 0;
+
+        if (totalMs === 0 && count === 0) {
+            return interaction.editReply(`✅ 배신 기록이 없습니다! 의리왕이시네요 👑`);
+        }
+
+        const combinedMap = new Map(betrayTotalMs);
+        betrayRecords.forEach((leaveTime, uid) => {
+            const ms = now - leaveTime;
+            combinedMap.set(uid, (combinedMap.get(uid) || 0) + ms);
+        });
+        const sorted = [...combinedMap.entries()].sort((a, b) => b[1] - a[1]);
+        const rank = sorted.findIndex(([uid]) => uid === userId) + 1;
+
+        let titleStr = '';
+        if (rank === 1) titleStr = '**[👑 배신신]** ';
+        else if (rank === 2) titleStr = '**[🔥 악질 배신러]** ';
+        else if (rank === 3) titleStr = '**[🏃 상습 배신범]** ';
+        else titleStr = '**[💀 배신자]** ';
+
+        const embed = {
+            color: 0xFF4500,
+            title: `📋 ${interaction.user.username}님의 배신 리포트`,
+            thumbnail: { url: interaction.user.displayAvatarURL({ dynamic: true }) },
+            fields: [
+                { name: '칭호', value: titleStr, inline: true },
+                { name: '현재 랭킹', value: `**${rank}위** / ${combinedMap.size}명`, inline: true },
+                { name: '누적 미접속 시간', value: `**${formatDuration(totalMs)}**`, inline: false },
+                { name: '총 배신 횟수', value: `**${count}회**`, inline: true },
+                { name: '현재 배신 중', value: ongoingMs > 0 ? `⚠️ **배신 중!** (${formatDuration(ongoingMs)})` : '✅ 통화방에 있음', inline: true },
+            ],
+            footer: { text: '본인에게만 보임 👁️' },
+            timestamp: new Date()
+        };
+
+        return interaction.editReply({ embeds: [embed] });
+    }
+});
+
 client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
     // 봇인 경우 무시
     if (oldState.member.user.bot) return;
@@ -569,16 +593,17 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
             try {
                 const channel = await client.channels.fetch(targetChannelId);
                 if (channel) {
+                    const displayName = oldState.member.displayName;
                     const embed = {
                         color: 0x000000, // 검은색으로 강력하게 표현
                         title: '🏃 배신자 도주 발생 🏃',
-                        description: `**<@${userId}> 님이 매정하게 통화방을 이탈했습니다!**\n이 배신행위는 똑똑히 기록되며, 다시 돌아올 때까지의 시간을 측정합니다.`,
+                        description: `**${displayName} 님이 매정하게 통화방을 이탈했습니다!**\n이 배신행위는 똑똑히 기록되며, 다시 돌아올 때까지의 시간을 측정합니다.`,
                         thumbnail: {
                             url: oldState.member.user.displayAvatarURL({ dynamic: true })
                         },
                         timestamp: new Date()
                     };
-                    channel.send({ content: `🚨 **배신자 발생!** <@${userId}> 🚨`, embeds: [embed] });
+                    channel.send({ content: `🚨 **배신자 발생!** ${displayName} 🚨`, embeds: [embed] });
                 }
             } catch (error) {
                 console.error('퇴장 메시 전송 중 오류 발생:', error);
@@ -608,10 +633,11 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
                 try {
                     const channel = await client.channels.fetch(targetChannelId);
                     if (channel) {
+                        const displayName = oldState.member.displayName;
                         const embed = {
                             color: 0xff0000,
                             title: '🚨 배신자 검거 완료 🚨',
-                            description: `<@${userId}> 님이 기어코 통화방으로 돌아왔습니다!`,
+                            description: `**${displayName}** 님이 기어코 통화방으로 돌아왔습니다!`,
                             fields: [
                                 {
                                     name: '배신한 시간 (자리 비운 시간)',
@@ -651,20 +677,21 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
         let color = 0x000000;
         let title = '';
         let description = '';
+        const displayName = oldState.member.displayName;
 
         // 헤드셋(소리) 끄기 감지 (보통 헤드셋을 끄면 마이크도 꺼짐)
         if (!oldState.selfDeaf && newState.selfDeaf) {
             isMuted = true;
             color = 0xFF4500; // 주황-빨강 계열
             title = '🙉 심각한 얌체 감지 (헤드셋 끔) 🙉';
-            description = `**<@${userId}> 님이 통화방에 있으면서 [헤드셋(소리)]마저 꺼버렸습니다!!!**\n아예 듣지도 않겠다는 최악의 기만행위이며 자리를 비웠을 확률이 매우 높습니다.`;
+            description = `**${displayName} 님이 통화방에 있으면서 [헤드셋(소리)]마저 꺼버렸습니다!!!**\n아예 듣지도 않겠다는 최악의 기만행위이며 자리를 비웠을 확률이 매우 높습니다.`;
         }
         // 마이크 끄기 감지
         else if (!oldState.selfMute && newState.selfMute) {
             isMuted = true;
             color = 0xFFA500; // 주황색
             title = '🤫 얌체 배신 감지 (마이크 끔) 🤫';
-            description = `**<@${userId}> 님이 통화방 안에서 교묘하게 [마이크]를 껐습니다!!!**\n듣기만 하겠다는 비열한 심보가 감지되었습니다.`;
+            description = `**${displayName} 님이 통화방 안에서 교묘하게 [마이크]를 껐습니다!!!**\n듣기만 하겠다는 비열한 심보가 감지되었습니다.`;
         }
 
         if (isMuted) {
@@ -682,7 +709,7 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
                             },
                             timestamp: new Date()
                         };
-                        channel.send({ content: `⚠️ **꼼수 감지!** <@${userId}> ⚠️`, embeds: [embed] });
+                        channel.send({ content: `⚠️ **꼼수 감지!** ${displayName} ⚠️`, embeds: [embed] });
                     }
                 } catch (error) {
                     console.error('상태 변경 알림 메시지 전송 중 오류 발생:', error);
@@ -716,7 +743,7 @@ async function triggerAutoInspection(targetMember, textChannelId) {
         const row = new ActionRowBuilder().addComponents(confirmBtn);
 
         const inspectionMsg = await channel.send({
-            content: `🚨 **자동 검문 발령:** <@${targetMember.user.id}> 봇이 당신의 무음을 감지했습니다!`,
+            content: `🚨 **자동 검문 발령:** **${targetMember.displayName}** 봇이 당신의 무음을 감지했습니다!`,
             embeds: [embed],
             components: [row]
         });
@@ -729,11 +756,11 @@ async function triggerAutoInspection(targetMember, textChannelId) {
         collector.on('collect', async i => {
             if (i.customId === 'auto_survive') {
                 if (i.user.id !== targetMember.user.id) {
-                    await i.reply({ content: `👮‍♂️ 대리 출석은 불가합니다! <@${targetMember.user.id}> 님이 직접 눌러야 합니다.`, ephemeral: true });
+                    await i.reply({ content: `👮‍♂️ 대리 출석은 불가합니다! **${targetMember.displayName}** 님이 직접 눌러야 합니다.`, ephemeral: true });
                     return;
                 }
                 await i.update({
-                    content: `✅ <@${targetMember.user.id}> 님은 양심적으로 딴짓을 하지 않는 눈팅족/귀팅족으로 확인되었습니다. (5분 유예)`,
+                    content: `✅ **${targetMember.displayName}** 님은 양심적으로 딴짓을 하지 않는 눈팅족/귀팅족으로 확인되었습니다. (5분 유예)`,
                     embeds: [],
                     components: []
                 });
@@ -745,7 +772,7 @@ async function triggerAutoInspection(targetMember, textChannelId) {
         collector.on('end', async (collected, reason) => {
             if (reason !== 'survived') {
                 await inspectionMsg.edit({
-                    content: `💥 **자동 검문 실패!** <@${targetMember.user.id}> 님이 1분 내에 응답하지 않아 추방 응징을 시작합니다.`,
+                    content: `💥 **자동 검문 실패!** **${targetMember.displayName}** 님이 1분 내에 응답하지 않아 추방 응징을 시작합니다.`,
                     embeds: [],
                     components: []
                 }).catch(console.error);
