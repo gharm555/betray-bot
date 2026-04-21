@@ -566,6 +566,40 @@ client.on(Events.InteractionCreate, async interaction => {
     }
 });
 
+// ─── 신규 멤버 자동 배신자 등록 ───────────────────────────────
+client.on(Events.GuildMemberAdd, async member => {
+    if (member.user.bot) return;
+    if (immuneUsers.has(member.user.id)) return;
+
+    const now = Date.now();
+    betrayRecords.set(member.user.id, now);
+    saveBetrayals();
+
+    console.log(`🆕 ${member.user.tag} 님이 서버에 가입 → 즉시 배신자로 등록됨`);
+
+    // 알림 채널이 설정되어 있으면 알림 전송
+    const targetChannelId = settings[member.guild.id];
+    if (targetChannelId) {
+        try {
+            const channel = await client.channels.fetch(targetChannelId);
+            if (channel) {
+                const embed = {
+                    color: 0x8B0000,
+                    title: '🆕 신규 배신자 자동 등록 🆕',
+                    description: `**${member.displayName}** 님이 서버에 가입했습니다!\n통화방에 들어오지 않은 채로 시간이 흐르면 자동으로 배신 시간이 누적됩니다.`,
+                    thumbnail: {
+                        url: member.user.displayAvatarURL({ dynamic: true })
+                    },
+                    timestamp: new Date()
+                };
+                channel.send({ content: `🆕 **신규 멤버 배신자 자동 등록:** ${member.displayName}`, embeds: [embed] });
+            }
+        } catch (error) {
+            console.error('신규 멤버 배신 알림 전송 중 오류:', error);
+        }
+    }
+});
+
 client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
     // 봇인 경우 무시
     if (oldState.member.user.bot) return;
